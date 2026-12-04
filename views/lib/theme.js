@@ -1,17 +1,18 @@
 // Theme sync helper for views outside Agent's .shell (same situation as
 // packages/terminal/views/Index.svelte — see apps/thinkiac/AGENTS.md).
-// Source of truth stays localStorage['agent:theme'], written by
-// packages/agent/views/theme.js's setTheme(); this module only reads it and
+// The Shell writes localStorage['think:theme']; this module reads it and
 // notifies listeners, since this view opens in its own iframe (its own
 // window/document) and needs its own live-sync subscription.
 
-const KEY = 'agent:theme';
+const KEY = 'think:theme';
+const LEGACY_KEY = 'agent:theme';
 
 export function getTheme() {
   if (typeof window === 'undefined') return 'dark';
   try {
     const saved = window.localStorage.getItem(KEY);
-    return saved === 'light' || saved === 'dark' ? saved : 'dark';
+    if (saved === 'light' || saved === 'dark') return saved;
+    return window.localStorage.getItem(LEGACY_KEY) === 'light' ? 'light' : 'dark';
   } catch {
     return 'dark';
   }
@@ -20,7 +21,7 @@ export function getTheme() {
 export function onThemeChange(callback) {
   if (typeof window === 'undefined') return () => {};
   function handler(event) {
-    if (event.key === KEY) callback(event.newValue === 'light' ? 'light' : 'dark');
+    if (event.key === KEY || event.key === LEGACY_KEY || event.key === null) callback(getTheme());
   }
   window.addEventListener('storage', handler);
   return () => window.removeEventListener('storage', handler);
