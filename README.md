@@ -105,6 +105,33 @@ Task payloads include stable task data such as `id`, `title`, `boardId`, `column
 
 Listen through Lógos with `dispatchEvent` consumers or the runtime event subscription mechanism. Tasks uses `dispatchEvent('tasks:*', payload)` as its integration contract.
 
+### Eventos de contrato (Tasks + Calendar + Flows, fase 1)
+
+Os eventos legados acima continuam sendo emitidos sem alteração. Em paralelo,
+cada fato do ciclo de vida da tarefa também sai no envelope comum da
+especificação de integração (§3), com `version: 1`, `correlationId` e
+`idempotencyKey` — o mesmo envelope nos três pacotes, com o catálogo completo
+documentado em `lib/contract.js`:
+
+| Evento | Payload mínimo em `data` |
+| --- | --- |
+| `tasks:task.created` | `taskId`, `title`, `status`, `dueAt`, `assigneeId`, `projectId` |
+| `tasks:task.updated` | `taskId`, `changedFields`, `previous`, `current` |
+| `tasks:task.completed` | `taskId`, `title`, `completedAt`, `completedBy` |
+| `tasks:task.deleted` | `taskId`, `title` |
+
+`status` é derivado da coluna (`todo`/`doing`/`done`/`archived`) e `dueAt` é o
+`dueDate` da tarefa. A ligação com o Calendar vive em `Task.calendarEventId`
+(espelho de `CalendarEvent.sourceTaskId`); quem cria a ligação preenche o
+campo e o evento sai na mesma `correlationId` — passe `correlationId` (e,
+opcionalmente, `actor`) na criação/atualização da tarefa. Registros criados
+por automação guardam `originFlowId` e saem com `actor.type: "flow"`.
+
+Settings: `emitEvents` (ligado por padrão) desliga só os eventos de contrato
+— via `TASKS_EMIT_EVENTS=false` ou `setTasksSettings({ emitEvents: false })`
+em `lib/settings.js`. Os eventos legados e o stream ao vivo não passam por
+essa setting.
+
 ## Key features
 
 - Multiple boards with ordered, color-coded columns.

@@ -41,6 +41,14 @@ model Task {
   dueDate     String?
   tags        String?
   resolution  String?
+  // Ligação tarefa ↔ evento de calendário (§4): espelho de
+  // CalendarEvent.sourceTaskId. Preenchido por quem cria a ligação.
+  calendarEventId String?
+  // Flow que criou a tarefa por automação (§3, anti-loop).
+  originFlowId String?
+  // Referências do modelo compartilhado (§4). Person é só referência nesta fase.
+  assigneeId String?
+  projectId  String?
   // Marca quando o evento tasks:due já foi emitido para este vencimento — evita
   // reemitir a cada varredura. Resetado (para null) sempre que dueDate muda.
   dueNotifiedAt String?
