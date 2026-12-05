@@ -12,7 +12,7 @@ import {
   buildTaskUpdatedEvent,
   diffContractFields,
   taskContractData,
-} from './lib/contract.js';
+} from './lib/task-events.js';
 import { getTasksSettings } from './lib/settings.js';
 
 const LEGACY_STATUS = 'kanban';
@@ -63,12 +63,17 @@ function scheduleTaskDelete(ids) {
   }).catch(error => console.warn('[tasks] remoção do índice opcional falhou:', error.message));
 }
 
-/* ───────── Eventos de contrato (especificação §3, fase 1) ─────────
- * Envelope comum Tasks + Calendar + Flows. Os eventos legados (tasks:created,
+/* ───────── Eventos de contrato (especificação §3, fase 3) ─────────
+ * Envelope canônico do kernel (Lógos). Os eventos legados (tasks:created,
  * tasks:updated, tasks:completed, tasks:deleted, ...) continuam sendo emitidos
  * exatamente como antes; os eventos de contrato (tasks:task.created etc.)
  * saem em seguida, com o mesmo fato, no envelope versionado. Nada é
  * renomeado e nenhum consumidor antigo quebra.
+ *
+ * O envelope vivia duplicado em lib/contract.js (fase 1); na fase 3 o módulo
+ * duplicado foi apagado e o Tasks passou a consumir o contrato do kernel via
+ * lib/task-events.js, que só faz o mapeamento Task ↔ contrato e re-exporta
+ * os builders e validadores do pacote `logos`.
  *
  * emitEvents (settings, ligado por padrão) desliga só os eventos de contrato.
  * correlationId / actor vindos de quem chamou (tool, rota ou Flow) são

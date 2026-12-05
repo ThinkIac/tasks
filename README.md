@@ -105,13 +105,15 @@ Task payloads include stable task data such as `id`, `title`, `boardId`, `column
 
 Listen through Lógos with `dispatchEvent` consumers or the runtime event subscription mechanism. Tasks uses `dispatchEvent('tasks:*', payload)` as its integration contract.
 
-### Eventos de contrato (Tasks + Calendar + Flows, fase 1)
+### Eventos de contrato (Tasks + Calendar + Flows, fase 3)
 
 Os eventos legados acima continuam sendo emitidos sem alteração. Em paralelo,
-cada fato do ciclo de vida da tarefa também sai no envelope comum da
+cada fato do ciclo de vida da tarefa também sai no envelope canônico da
 especificação de integração (§3), com `version: 1`, `correlationId` e
-`idempotencyKey` — o mesmo envelope nos três pacotes, com o catálogo completo
-documentado em `lib/contract.js`:
+`idempotencyKey` — o envelope vive uma só vez no kernel (Lógos, pacote
+`logos`, catálogo `CANONICAL_EVENT_CATALOG`) e o Tasks o consome via
+`lib/task-events.js`, que só faz o mapeamento Task ↔ contrato. O módulo
+duplicado da fase 1 (`lib/contract.js`) foi apagado.
 
 | Evento | Payload mínimo em `data` |
 | --- | --- |
@@ -126,6 +128,11 @@ documentado em `lib/contract.js`:
 campo e o evento sai na mesma `correlationId` — passe `correlationId` (e,
 opcionalmente, `actor`) na criação/atualização da tarefa. Registros criados
 por automação guardam `originFlowId` e saem com `actor.type: "flow"`.
+
+O kernel valida o envelope: nome fora do catálogo selado, `data` incompleta
+e `*.updated` sem mudança no modelo compartilhado são rejeitados (o builder
+lança); em `*.updated`, `changedFields` é obrigatório e é espelhado no topo
+do envelope, além de `data`.
 
 Settings: `emitEvents` (ligado por padrão) desliga só os eventos de contrato
 — via `TASKS_EMIT_EVENTS=false` ou `setTasksSettings({ emitEvents: false })`
@@ -161,4 +168,4 @@ essa setting.
 npm test --prefix apps/thinkiac/packages/tasks
 ```
 
-The test suite verifies task context, the message-widget parser, and the system-board policy.
+The test suite verifies task context, the message-widget parser, and the system-board policy. The contract tests (`test/contract.test.js`) run against the kernel contract (`logos`), not a local copy of the envelope.
