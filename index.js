@@ -5,6 +5,15 @@ import { getProxy, dispatchEvent, on } from 'logos';
 import { runAgentTask } from '../agent/host/logos/index.js';
 import { buildAgentContext } from './lib/agent-context.js';
 import { SYSTEM_BOARD_NAME, SYSTEM_COLUMNS, belongsToSystemBoard } from './lib/system-board.js';
+import {
+  buildTaskCompletedEvent,
+  buildTaskCreatedEvent,
+  buildTaskDeletedEvent,
+  buildTaskUpdatedEvent,
+  diffContractFields,
+  taskContractData,
+} from './lib/contract.js';
+import { getTasksSettings } from './lib/settings.js';
 
 const LEGACY_STATUS = 'kanban';
 const TASK_EMBEDDINGS_COLLECTION = 'tasks:descriptions';
@@ -52,6 +61,33 @@ function scheduleTaskDelete(ids) {
     collection: TASK_EMBEDDINGS_COLLECTION,
     ids: validIds,
   }).catch(error => console.warn('[tasks] remoção do índice opcional falhou:', error.message));
+}
+
+/* ───────── Eventos de contrato (especificação §3, fase 1) ─────────
+ * Envelope comum Tasks + Calendar + Flows. Os eventos legados (tasks:created,
+ * tasks:updated, tasks:completed, tasks:deleted, ...) continuam sendo emitidos
+ * exatamente como antes; os eventos de contrato (tasks:task.created etc.)
+ * saem em seguida, com o mesmo fato, no envelope versionado. Nada é
+ * renomeado e nenhum consumidor antigo quebra.
+ *
+ * emitEvents (settings, ligado por padrão) desliga só os eventos de contrato.
+ * correlationId / actor vindos de quem chamou (tool, rota ou Flow) são
+ * propagados: é assim que a ligação tarefa ↔ evento de calendário viaja na
+ * mesma correlationId, e que um registro criado por automação carrega
+ * originFlowId + actor.type 'flow' (regra anti-loop da especificação §3).
+ */
+function eventContext(input = {}) {
+  if (!input || typeof input !== 'object') return {};
+  const context = {};
+  if (input.correlationId) context.correlationId = input.correlationId;
+  if (input.actor !== undefined) context.actor = input.actor;
+  if (input.originFlowId) context.originFlowId = input.originFlowId;
+  return context;
+}
+
+async function emitContractEvent(event) {
+  if (!getTasksSettings().emitEvents) return;
+  await dispatchEvent(event.name, event);
 }
 
 async function searchTaskMatches(query, limit = 200) {
@@ -409,7 +445,7 @@ function columnKind(columnId) {
  * o kind da coluna de destino/origem — tasks:completed / tasks:cancelled /
  * tasks:reopened.
  */
-async function emitMoveEvents(task, prevColumnId, prevBoardId) {
+async function emitMoveEvents(task, prevColumnId, prevBoardId, context = {}) {
   if (!prevColumnId || prevColumnId === task.columnId) return;
   const db = getProxy('tasks');
   const fromCol = db.column[prevColumnId];
@@ -429,7 +465,10 @@ async function emitMoveEvents(task, prevColumnId, prevBoardId) {
   const fromKind = columnKind(prevColumnId);
   const toKind = columnKind(task.columnId);
   if (fromKind === toKind) return;
-  if (toKind === 'done') await dispatchEvent('tasks:completed', base);
+  if (toKind === 'done') {
+    await dispatchEvent('tasks:completed', base);
+    await emitContractEvent(buildTaskCompletedEvent(task, toCol, context));
+  }
   else if (toKind === 'cancelled') await dispatchEvent('tasks:cancelled', base);
   else await dispatchEvent('tasks:reopened', base); // saiu de done/cancelled
 }
@@ -506,7 +545,7 @@ function resolveTarget({ board: boardRef, column: columnRef, defaultBoardId } = 
 /* Move a task para uma coluna (de qualquer board), reindexando origem e
  * destino. position = índice desejado no destino (default: fim da coluna).
  */
-async function applyMove(task, target, position) {
+async function applyMove(task, target, position, context = {}) {
   const db = getProxy('tasks');
   const prevColumnId = task.columnId;
   const prevBoardId = task.boardId;
@@ -534,7 +573,7 @@ async function applyMove(task, target, position) {
       .forEach((t, i) => { if (t.order !== i) t.order = i; });
   }
 
-  await emitMoveEvents(task, prevColumnId, prevBoardId);
+  await emitMoveEvents(task, prevColumnId, prevBoardId, context);
   scheduleTaskIndex(task);
   return { moved: true, prevColumnId, prevBoardId };
 }
@@ -557,7 +596,7 @@ async function handleMoveTask(id, input = {}) {
     board: db.board[task.boardId]?.name ?? null,
     column: db.column[task.columnId]?.name ?? null,
   };
-  const { moved } = await applyMove(task, target, input.position);
+  const { moved } = await applyMove(task, target, input.position, eventContext(input));
 
   return {
     moved,
@@ -594,10 +633,18 @@ async function handleCreateTask(input) {
     dueDate: data.dueDate ?? null,
     tags: data.tags != null ? serializeTags(data.tags) : null,
     resolution: data.resolution ?? null,
+    // Modelo compartilhado (§4): referências e ligação tarefa ↔ evento.
+    calendarEventId: data.calendarEventId ?? null,
+    originFlowId: data.originFlowId ?? null,
+    assigneeId: data.assigneeId ?? null,
+    projectId: data.projectId ?? null,
     dueNotifiedAt: null,
     status: LEGACY_STATUS,
   });
   await dispatchEvent('tasks:created', stripLegacy(task));
+  await emitContractEvent(buildTaskCreatedEvent(
+    stripLegacy(task), db.column[task.columnId], eventContext(data),
+  ));
   scheduleTaskIndex(task);
   return stripLegacy(task);
 }
@@ -606,6 +653,16 @@ async function handleUpdateTask(id, changes = {}) {
   const db = getProxy('tasks');
   const task = db.task[id];
   if (!task) throw new Error(`Task ${id} não encontrada`);
+
+  // correlationId / actor não são campos da task: são o contexto do evento de
+  // contrato (§3). Vêm junto no input (tool, rota ou Flow) e viajam no
+  // envelope — sem eles a ligação tarefa ↔ evento não compartilharia a mesma
+  // correlationId. originFlowId é as duas coisas: campo da task e contexto.
+  const context = eventContext(changes);
+  const fields = { ...changes };
+  delete fields.correlationId;
+  delete fields.actor;
+  changes = fields;
 
   // O modal do board devolve o formulário inteiro no save (TaskModal.svelte),
   // então a presença de uma chave em `changes` não significa que algo mudou.
@@ -634,12 +691,19 @@ async function handleUpdateTask(id, changes = {}) {
   }
   if (changes.tags !== undefined) task.tags = serializeTags(changes.tags);
   if (changes.resolution !== undefined) task.resolution = changes.resolution;
+  // Modelo compartilhado (§4): a ligação tarefa ↔ evento é criada/alterada
+  // por aqui — quem cria a ligação preenche calendarEventId e o evento de
+  // contrato sai na mesma correlationId do evento do Calendar.
+  if (changes.calendarEventId !== undefined) task.calendarEventId = changes.calendarEventId;
+  if (changes.originFlowId !== undefined) task.originFlowId = changes.originFlowId;
+  if (changes.assigneeId !== undefined) task.assigneeId = changes.assigneeId;
+  if (changes.projectId !== undefined) task.projectId = changes.projectId;
 
   // A movimentação é aplicada ANTES de anunciar o update: `columnId` só muda
   // dentro de applyMove, então disparar antes faria o payload anunciar a coluna
   // antiga — e changedFields nunca acusaria a mudança de coluna. O preço é que
   // tasks:moved/completed/cancelled saem antes de tasks:updated.
-  if (target) await applyMove(task, target, changes.order);
+  if (target) await applyMove(task, target, changes.order, context);
 
   // Além de { id, changes } (mantido por compat), o evento leva o estado atual
   // da task e os campos alterados. Sem isso um flow em tasks:updated não tem
@@ -656,6 +720,20 @@ async function handleUpdateTask(id, changes = {}) {
     changedFields: changedFields.join(','),
     columnName: db.column[task.columnId]?.name ?? null,
   });
+  // Evento de contrato (§3): só os campos do modelo compartilhado, com
+  // changedFields obrigatório e previous/current restritos ao que mudou.
+  // Sem mudança no modelo compartilhado (ex.: só `order`), não há evento.
+  const beforeContract = taskContractData(before, db.column[before.columnId]);
+  const afterContract = taskContractData(after, db.column[task.columnId]);
+  const contractChangedFields = diffContractFields(beforeContract, afterContract);
+  if (contractChangedFields.length > 0) {
+    await emitContractEvent(buildTaskUpdatedEvent(after, db.column[task.columnId], {
+      before: beforeContract,
+      after: afterContract,
+      changedFields: contractChangedFields,
+      ...context,
+    }));
+  }
   scheduleTaskIndex(task);
   return after;
 }
@@ -693,14 +771,16 @@ async function handleGetTask(id) {
   return stripLegacy(task);
 }
 
-async function handleDeleteTask(id) {
+async function handleDeleteTask(id, input = {}) {
   const db = getProxy('tasks');
   const task = db.task[id];
   if (!task) throw new Error(`Task ${id} não encontrada`);
+  const title = task.title;
   for (const c of db.comment.query({ taskId: id })) await db.comment.delete(c.id);
   await db.task.delete(id);
   scheduleTaskDelete([id]);
   await dispatchEvent('tasks:deleted', { id });
+  await emitContractEvent(buildTaskDeletedEvent({ id, title }, eventContext(input)));
   return { deleted: true, id };
 }
 
@@ -861,7 +941,7 @@ export function createTask(data) {
   /**
    * @register_tool createTask
    * @description Cria uma nova tarefa em um board/coluna
-   * @param {object} data - { boardId, columnId, title, description?, priority?, dueDate?, tags? }
+   * @param {object} data - { boardId, columnId, title, description?, priority?, dueDate?, tags?, calendarEventId?, originFlowId?, assigneeId?, projectId?, correlationId?, actor? }
    */
   return handleCreateTask(data);
 }
@@ -1063,11 +1143,19 @@ export function updateTask(input) {
    * @param {string?} data.columnId - Nova coluna (para mover entre boards prefira moveTask)
    * @param {string?} data.priority - Nova prioridade: low, medium, high, urgent
    * @param {string[]?} data.tags - Novo array de tags
+   * @param {string?} data.calendarEventId - Evento do Calendar ligado à tarefa (espelho de CalendarEvent.sourceTaskId)
+   * @param {string?} data.originFlowId - Flow que criou a tarefa por automação
+   * @param {string?} data.assigneeId - Responsável (referência; sem pacote Person nesta fase)
+   * @param {string?} data.projectId - Projeto (referência)
+   * @param {string?} data.correlationId - CorrelationId a propagar no evento de contrato
+   * @param {object?} data.actor - Actor do evento de contrato ({ type: "user"|"agent"|"flow", id })
    */
   const flat = input ?? {};
   const id = flat['data.id'] ?? flat.id ?? flat.data?.id;
   const changes = {};
-  const keys = ['title', 'description', 'boardId', 'columnId', 'priority', 'dueDate', 'tags', 'resolution'];
+  const keys = ['title', 'description', 'boardId', 'columnId', 'priority', 'dueDate', 'tags', 'resolution',
+    // Modelo compartilhado (§4) e contexto do evento de contrato (§3).
+    'calendarEventId', 'originFlowId', 'assigneeId', 'projectId', 'correlationId', 'actor'];
   for (const k of keys) {
     const v = flat[`data.${k}`] ?? flat[k] ?? flat.data?.[k];
     if (v !== undefined) changes[k] = v;
@@ -1098,6 +1186,8 @@ export function moveTask(input) {
     board: pick('board', 'boardId', 'toBoard', 'toBoardId'),
     column: pick('column', 'columnId', 'toColumn', 'toColumnId'),
     position: pick('position'),
+    correlationId: pick('correlationId'),
+    actor: pick('actor'),
   });
 }
 
@@ -1135,7 +1225,7 @@ export function deleteTask(input) {
    */
   const flat = input ?? {};
   const id = flat['data.id'] ?? flat.id ?? flat.data?.id;
-  return handleDeleteTask(id);
+  return handleDeleteTask(id, input);
 }
 
 /* ───────── Rotas HTTP ───────── */
@@ -1233,7 +1323,7 @@ export function routerUpdateTask(req, res) {
 export function routerDeleteTask(req, res) {
   /** @register_router tasks/:id
    *  @method DELETE */
-  return handleDeleteTask(req.params.id);
+  return handleDeleteTask(req.params.id, req.body);
 }
 
 // Comentários
@@ -1289,6 +1379,8 @@ const STREAMED_EVENTS = [
   'tasks:comment_added', 'tasks:comment_deleted',
   'tasks:board_created', 'tasks:board_updated', 'tasks:board_deleted',
   'tasks:column_created', 'tasks:column_updated', 'tasks:column_deleted',
+  // Eventos de contrato (§3): o mesmo fato, no envelope versionado.
+  'tasks:task.created', 'tasks:task.updated', 'tasks:task.completed', 'tasks:task.deleted',
 ];
 
 function broadcastToStream(event, payload) {

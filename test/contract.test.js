@@ -1,0 +1,179 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  CONTRACT_VERSION,
+  CONTRACT_EVENTS,
+  CONTRACT_CATALOG,
+  buildContractEvent,
+  buildTaskCreatedEvent,
+  buildTaskUpdatedEvent,
+  buildTaskCompletedEvent,
+  buildTaskDeletedEvent,
+  diffContractFields,
+  taskContractData,
+  taskContractStatus,
+  taskContractPriority,
+  idempotencyKeyFor,
+  normalizeActor,
+} from '../lib/contract.js';
+import { getTasksSettings, setTasksSettings, resetTasksSettings } from '../lib/settings.js';
+
+const task = {
+  id: 'task_123',
+  title: 'Revisar plano de deploy',
+  description: 'Revisar o plano antes da release',
+  boardId: 'board-1',
+  columnId: 'col-todo',
+  priority: 'medium',
+  dueDate: '2026-12-05T14:30:00-03:00',
+  assigneeId: 'person_1',
+  projectId: 'proj_1',
+  calendarEventId: null,
+  originFlowId: null,
+};
+const colTodo = { id: 'col-todo', name: 'Backlog', kind: 'open' };
+const colDoing = { id: 'col-doing', name: 'Fazendo', kind: 'open' };
+const colDone = { id: 'col-done', name: 'Feito', kind: 'done' };
+const colCancelled = { id: 'col-cancelled', name: 'Cancelado', kind: 'cancelled' };
+
+test('o catálogo comum tem os 8 eventos da especificação §3', () => {
+  assert.equal(CONTRACT_CATALOG.length, 8);
+  assert.deepEqual(
+    CONTRACT_CATALOG.map(entry => entry.name),
+    [
+      'tasks:task.created', 'tasks:task.updated', 'tasks:task.completed', 'tasks:task.deleted',
+      'calendar:event.created', 'calendar:event.updated', 'calendar:event.deleted',
+      'flows:execution.failed',
+    ],
+  );
+  assert.deepEqual(Object.values(CONTRACT_EVENTS), CONTRACT_CATALOG.slice(0, 4).map(entry => entry.name));
+});
+
+test('o envelope tem todos os campos do contrato, versão 1 e chave de idempotência', () => {
+  const event = buildContractEvent({
+    name: 'tasks:task.created',
+    entityId: 'task_123',
+    data: { taskId: 'task_123' },
+  });
+  assert.match(event.id, /^evt_/);
+  assert.equal(event.name, 'tasks:task.created');
+  assert.equal(event.version, CONTRACT_VERSION);
+  assert.equal(event.version, 1);
+  assert.match(event.occurredAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+  assert.deepEqual(event.source, { package: 'tasks', entityId: 'task_123' });
+  assert.deepEqual(event.actor, { type: 'user', id: 'user' });
+  assert.match(event.correlationId, /^corr_/);
+  assert.equal(event.idempotencyKey, 'tasks:task_123:created:1');
+  assert.equal(idempotencyKeyFor({ entityId: 'task_123', action: 'completed' }), 'tasks:task_123:completed:1');
+});
+
+test('correlationId e actor fornecidos são preservados no envelope', () => {
+  const event = buildContractEvent({
+    name: 'tasks:task.created',
+    entityId: 'task_123',
+    data: {},
+    correlationId: 'corr_abc',
+    actor: { type: 'flow', id: 'flow_9' },
+  });
+  assert.equal(event.correlationId, 'corr_abc');
+  assert.deepEqual(event.actor, { type: 'flow', id: 'flow_9' });
+});
+
+test('originFlowId vira actor flow quando nenhum actor é informado', () => {
+  assert.deepEqual(normalizeActor(undefined, 'flow_9'), { type: 'flow', id: 'flow_9' });
+  assert.deepEqual(normalizeActor(undefined, undefined), { type: 'user', id: 'user' });
+  assert.deepEqual(normalizeActor('person_1'), { type: 'user', id: 'person_1' });
+});
+
+test('tasks:task.created leva o payload mínimo do catálogo', () => {
+  const event = buildTaskCreatedEvent(task, colTodo);
+  assert.equal(event.name, 'tasks:task.created');
+  for (const field of ['taskId', 'title', 'status', 'dueAt', 'assigneeId', 'projectId']) {
+    assert.ok(field in event.data, `falta ${field}`);
+  }
+  assert.equal(event.data.taskId, 'task_123');
+  assert.equal(event.data.title, 'Revisar plano de deploy');
+  assert.equal(event.data.status, 'todo');
+  assert.equal(event.data.dueAt, '2026-12-05T14:30:00-03:00');
+  assert.equal(event.data.assigneeId, 'person_1');
+  assert.equal(event.data.projectId, 'proj_1');
+  assert.equal(event.data.priority, 'normal');
+});
+
+test('status do contrato deriva do tipo e do nome da coluna', () => {
+  assert.equal(taskContractStatus(task, colTodo), 'todo');
+  assert.equal(taskContractStatus(task, colDoing), 'doing');
+  assert.equal(taskContractStatus(task, colDone), 'done');
+  // O contrato não tem 'cancelled': terminal que não é conclusão vira arquivo.
+  assert.equal(taskContractStatus(task, colCancelled), 'archived');
+  assert.equal(taskContractStatus(task, null), 'todo');
+});
+
+test('prioridade do contrato só tem low|normal|high', () => {
+  assert.equal(taskContractPriority('low'), 'low');
+  assert.equal(taskContractPriority('medium'), 'normal');
+  assert.equal(taskContractPriority('high'), 'high');
+  assert.equal(taskContractPriority('urgent'), 'high');
+  assert.equal(taskContractPriority(undefined), 'normal');
+});
+
+test('tasks:task.updated exige changedFields e leva previous/current só do que mudou', () => {
+  const before = taskContractData(task, colTodo);
+  const after = taskContractData({ ...task, title: 'Novo título', dueDate: '2026-12-06T10:00:00-03:00' }, colTodo);
+  const changedFields = diffContractFields(before, after);
+  assert.deepEqual(changedFields, ['dueAt', 'title']);
+
+  const event = buildTaskUpdatedEvent({ ...task, title: 'Novo título' }, colTodo, { before, after, changedFields });
+  assert.equal(event.name, 'tasks:task.updated');
+  assert.deepEqual(event.data.taskId, 'task_123');
+  assert.deepEqual(event.data.changedFields, ['dueAt', 'title']);
+  assert.deepEqual(event.data.previous, { dueAt: '2026-12-05T14:30:00-03:00', title: 'Revisar plano de deploy' });
+  assert.deepEqual(event.data.current, { dueAt: '2026-12-06T10:00:00-03:00', title: 'Novo título' });
+});
+
+test('mudança fora do modelo compartilhado não gera campo de contrato', () => {
+  const before = taskContractData(task, colTodo);
+  const after = taskContractData(task, colTodo);
+  assert.deepEqual(diffContractFields(before, after), []);
+});
+
+test('mover para coluna done muda o status do contrato para done', () => {
+  const before = taskContractData(task, colTodo);
+  const after = taskContractData(task, colDone);
+  assert.deepEqual(diffContractFields(before, after), ['status']);
+});
+
+test('tasks:task.completed leva taskId, title, completedAt e completedBy', () => {
+  const event = buildTaskCompletedEvent(task, colDone, { actor: { type: 'user', id: 'person_1' } });
+  assert.equal(event.name, 'tasks:task.completed');
+  assert.equal(event.data.taskId, 'task_123');
+  assert.equal(event.data.title, 'Revisar plano de deploy');
+  assert.match(event.data.completedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+  assert.equal(event.data.completedBy, 'person_1');
+  assert.equal(event.idempotencyKey, 'tasks:task_123:completed:1');
+});
+
+test('tasks:task.deleted leva taskId e title', () => {
+  const event = buildTaskDeletedEvent(task);
+  assert.equal(event.name, 'tasks:task.deleted');
+  assert.deepEqual(event.data, { taskId: 'task_123', title: 'Revisar plano de deploy' });
+  assert.equal(event.idempotencyKey, 'tasks:task_123:deleted:1');
+});
+
+test('emitEvents é ligado por padrão e pode ser desligado por env ou override', () => {
+  delete process.env.TASKS_EMIT_EVENTS;
+  resetTasksSettings();
+  assert.equal(getTasksSettings().emitEvents, true);
+
+  process.env.TASKS_EMIT_EVENTS = 'false';
+  resetTasksSettings();
+  assert.equal(getTasksSettings().emitEvents, false);
+
+  delete process.env.TASKS_EMIT_EVENTS;
+  setTasksSettings({ emitEvents: false });
+  assert.equal(getTasksSettings().emitEvents, false);
+
+  resetTasksSettings();
+  assert.equal(getTasksSettings().emitEvents, true);
+});
