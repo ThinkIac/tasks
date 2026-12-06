@@ -7,6 +7,81 @@
   "dependencies": {
     "logos": "*"
   },
+  "runtime": {
+    "provides": {
+      "events": [
+        "tasks:task.completed",
+        "tasks:task.created",
+        "tasks:task.deleted",
+        "tasks:task.updated"
+      ],
+      "eventSchemas": {
+        "tasks:task.completed": {
+          "schemaVersion": 1,
+          "semantic": "signal",
+          "dataClassification": "internal",
+          "payloadSchema": {
+            "type": "object",
+            "required": ["taskId", "title", "completedAt", "completedBy"],
+            "properties": {
+              "taskId": {},
+              "title": {},
+              "completedAt": {},
+              "completedBy": {}
+            }
+          }
+        },
+        "tasks:task.created": {
+          "schemaVersion": 1,
+          "semantic": "signal",
+          "dataClassification": "internal",
+          "payloadSchema": {
+            "type": "object",
+            "required": ["taskId", "title", "status", "dueAt", "assigneeId", "projectId"],
+            "properties": {
+              "taskId": {},
+              "title": {},
+              "status": {},
+              "dueAt": {},
+              "assigneeId": {},
+              "projectId": {},
+              "priority": {},
+              "calendarEventId": {},
+              "originFlowId": {}
+            }
+          }
+        },
+        "tasks:task.deleted": {
+          "schemaVersion": 1,
+          "semantic": "signal",
+          "dataClassification": "internal",
+          "payloadSchema": {
+            "type": "object",
+            "required": ["taskId", "title"],
+            "properties": {
+              "taskId": {},
+              "title": {}
+            }
+          }
+        },
+        "tasks:task.updated": {
+          "schemaVersion": 1,
+          "semantic": "signal",
+          "dataClassification": "internal",
+          "payloadSchema": {
+            "type": "object",
+            "required": ["taskId", "changedFields", "previous", "current"],
+            "properties": {
+              "taskId": {},
+              "changedFields": {},
+              "previous": {},
+              "current": {}
+            }
+          }
+        }
+      }
+    }
+  },
   "manifest": {
     "name": "Tasks",
     "iconPreset": { "pack": "lucide", "name": "CalendarCheck2" },

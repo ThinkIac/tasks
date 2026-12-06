@@ -111,7 +111,8 @@ Os eventos legados acima continuam sendo emitidos sem alteração. Em paralelo,
 cada fato do ciclo de vida da tarefa também sai no envelope canônico da
 especificação de integração (§3), com `version: 1`, `correlationId` e
 `idempotencyKey` — o envelope vive uma só vez no kernel (Lógos, pacote
-`logos`, catálogo `CANONICAL_EVENT_CATALOG`) e o Tasks o consome via
+`logos`, catálogo dinâmico do perfil montado no boot a partir dos
+manifestos — `getEventCatalog().entries()`) e o Tasks o consome via
 `lib/task-events.js`, que só faz o mapeamento Task ↔ contrato. O módulo
 duplicado da fase 1 (`lib/contract.js`) foi apagado.
 

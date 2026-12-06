@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 
 // Fase 3: o contrato vive no kernel (Lógos, pacote `logos`); o Tasks só o
 // consome via lib/task-events.js. Estes testes rodam contra o contrato do
-// kernel — catálogo selado, envelope canônico e validação estrita — e não
-// contra uma cópia local do envelope.
+// kernel — catálogo do perfil montado no boot, envelope canônico e validação
+// estrita — e não contra uma cópia local do envelope.
 import {
   CONTRACT_VERSION,
   CONTRACT_EVENTS,
@@ -44,27 +44,35 @@ const colCancelled = { id: 'col-cancelled', name: 'Cancelado', kind: 'cancelled'
 
 test('o catálogo canônico do kernel tem os 8 eventos da especificação §3', () => {
   assert.equal(CONTRACT_CATALOG.length, 8);
+  // O catálogo dinâmico ordena pela ordem de registro no boot (ThinkIac/ThinkIac#83):
+  // a ordem NÃO é parte do contrato — compara por nome, sem depender da posição.
+  const byName = (entries) => [...entries].sort((a, b) => a.name.localeCompare(b.name));
   assert.deepEqual(
-    CONTRACT_CATALOG.map(entry => entry.name),
+    byName(CONTRACT_CATALOG).map(entry => entry.name),
     [
-      'tasks:task.created', 'tasks:task.updated', 'tasks:task.completed', 'tasks:task.deleted',
-      'calendar:event.created', 'calendar:event.updated', 'calendar:event.deleted',
+      'calendar:event.created', 'calendar:event.deleted', 'calendar:event.updated',
       'flows:execution.failed',
+      'tasks:task.completed', 'tasks:task.created', 'tasks:task.deleted', 'tasks:task.updated',
     ],
   );
-  assert.deepEqual(Object.values(CONTRACT_EVENTS), CONTRACT_CATALOG.slice(0, 4).map(entry => entry.name));
+  assert.deepEqual(
+    [...Object.values(CONTRACT_EVENTS)].sort(),
+    byName(CONTRACT_CATALOG).filter(entry => entry.package === 'tasks').map(entry => entry.name),
+  );
   // Entradas do kernel: pacote, entidade, ação e nome legado.
   assert.deepEqual(
-    CONTRACT_CATALOG.map(entry => [entry.package, entry.entity, entry.action]),
+    byName(CONTRACT_CATALOG).map(entry => [entry.package, entry.entity, entry.action]),
     [
-      ['tasks', 'task', 'created'], ['tasks', 'task', 'updated'],
-      ['tasks', 'task', 'completed'], ['tasks', 'task', 'deleted'],
-      ['calendar', 'event', 'created'], ['calendar', 'event', 'updated'],
-      ['calendar', 'event', 'deleted'], ['flows', 'execution', 'failed'],
+      ['calendar', 'event', 'created'], ['calendar', 'event', 'deleted'], ['calendar', 'event', 'updated'],
+      ['flows', 'execution', 'failed'],
+      ['tasks', 'task', 'completed'], ['tasks', 'task', 'created'],
+      ['tasks', 'task', 'deleted'], ['tasks', 'task', 'updated'],
     ],
   );
-  assert.equal(CONTRACT_CATALOG[0].legacy, 'tasks:created');
-  assert.equal(CONTRACT_CATALOG[7].legacy, null);
+  const created = CONTRACT_CATALOG.find(entry => entry.name === 'tasks:task.created');
+  assert.equal(created.legacy, 'tasks:created');
+  const failed = CONTRACT_CATALOG.find(entry => entry.name === 'flows:execution.failed');
+  assert.equal(failed.legacy, null);
 });
 
 test('o envelope tem todos os campos do contrato, versão 1 e chave de idempotência', () => {
